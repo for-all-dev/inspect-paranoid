@@ -119,6 +119,45 @@ def lint(log: Path) -> None:
     raise typer.Exit(1 if findings else 0)
 
 
+@app.command()
+def fuzz(
+    log: Path,
+    witness: WitnessOpt = None,
+    per_class: Annotated[int, typer.Option(help="Mutants per field class.")] = 2,
+    manifest: Annotated[
+        Path | None, typer.Option(help="Manifest; defaults to LOG.paranoid")
+    ] = None,
+    json_out: Annotated[
+        Path | None, typer.Option("--json", help="Write every mutant here.")
+    ] = None,
+) -> None:
+    """Change one field of LOG at a time and audit each mutant; list what nobody catches.
+
+    LOG must audit OK first. Exit 1 when any non-volatile class is missed.
+    """
+    import json
+    from dataclasses import asdict
+
+    from inspect_paranoid.fuzz import fuzz as run_fuzz
+    from inspect_paranoid.fuzz import severity
+
+    def progress(n: int, total: int) -> None:
+        if n % 50 == 0:
+            typer.echo(f"  mutant {n}/{total}", err=True)
+
+    witnesses = [make_witness(s) for s in _specs(witness)]
+    result = run_fuzz(
+        log, witnesses, per_class=per_class, manifest_path=manifest, progress=progress
+    )
+    typer.echo(result.render())
+    if json_out:
+        json_out.write_text(
+            json.dumps([asdict(m) for m in result.mutants], indent=2) + "\n"
+        )
+    holes = [cls for cls in result.missed() if severity(cls) != "volatile"]
+    raise typer.Exit(1 if holes else 0)
+
+
 @tlog_app.command("init")
 def tlog_init(
     directory: Path,

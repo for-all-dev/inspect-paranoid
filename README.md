@@ -23,6 +23,7 @@ INSPECT_PARANOID=tlog:./.paranoid/tlog,rekor INSPECT_REQUIRED_HOOKS=inspect_para
 uv run inspect-paranoid audit logs/<log>.eval -w tlog:./.paranoid/tlog -w rekor
 uv run inspect-paranoid chain logs/<log>.eval     # per-sample heads and the run root
 uv run inspect-paranoid tlog verify ./.paranoid/tlog --vkey <vkey> --cosigner <vkey>@<url>
+uv run inspect-paranoid fuzz logs/<log>.eval -w tlog:./.paranoid/tlog   # what would an edit get past?
 ```
 
 An extension cannot add a flag to `inspect eval`, so `--paranoid` is spelled
@@ -93,6 +94,29 @@ independent witness cosigned or what Rekor holds.
 | strict mode, witness unreachable | sample stopped before its first model call | |
 | Rekor: altered receipt / no receipts | TAMPER / UNVERIFIABLE | offline proof check (live test, `INSPECT_PARANOID_LIVE=1`) |
 
+## Mutation fuzzing, and what it found
+
+`inspect-paranoid fuzz LOG` changes one field of a log at a time (every field class, plus
+dropping the last element of each events/messages/samples list). It writes each mutant, reads it
+back and audits it for real. `tests/test_fuzz.py` runs it on the golden run and diffs the result
+against `tests/fixtures/fuzz_baseline.json`.
+
+On the golden run, 310 classes: 96 caught, 177 missed, 33 invalid, 2 GAP (`run_id`/`eval_id`).
+Every part of the **events** a reader acts on is caught. **Nothing outside the events is
+committed**, and that is most of what people read:
+
+| missed | classes | examples |
+| --- | --- | --- |
+| score | 24 | `results.*` (headline metric), `reductions.*`, `samples[*].scores.*`, `events[score].scorer` |
+| transcript copy | 26 | `samples[*].messages`, `output`, `input`, `target`: the copies the viewer shows |
+| offered tools | 6 | `events[model].tools`: which tools the model was told it had |
+| raw call | 22 | `events[model].call.request/response`: the wire payload |
+| header | 55 | `eval.task`, `eval.model`, `model_args`, `scorers`, `dataset.sample_ids`, `plan` |
+| volatile | 42 | timings, uuids, usage copies: left out on purpose |
+
+So an attacker can change a sample's score, or the headline accuracy, and every layer says OK.
+Fixing it means committing to these fields too, which is a profile change (see below).
+
 ## Not done yet
 
 - **Witness onboarding.** Public witnesses only cosign logs they follow, so the tile log needs to
@@ -106,6 +130,8 @@ independent witness cosigned or what Rekor holds.
   `.eval` log.
 - **`eval-retry`** reuses an eval id under a new run id; samples carried over from the first run
   are witnessed under the old run.
+- **Commit beyond the events** (the fuzz findings above): scores, results, the sample's own
+  message and output copies, offered tools and the eval header.
 - **Lint is forensic**, as in control-tower: it reports findings and never raises the verdict.
 
 ## Layout
