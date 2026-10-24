@@ -20,6 +20,7 @@ from inspect_ai.event import (
     ToolEvent,
 )
 from inspect_ai.log import EvalLog, EvalSample
+from inspect_ai.model import ModelUsage
 
 from inspect_paranoid.projection import sample_key
 
@@ -126,11 +127,92 @@ def lint_sample(sample: EvalSample, scorers: set[str]) -> list[Finding]:
     return findings
 
 
+# The token counts a usage total is the sum of. Cost is left out: it is priced after the fact.
+USAGE_FIELDS: tuple[str, ...] = (
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "input_tokens_cache_write",
+    "input_tokens_cache_read",
+    "reasoning_tokens",
+)
+Usage = dict[str, dict[str, int]]
+
+
+def _add(total: Usage, model: str, usage: ModelUsage) -> None:
+    counts = total.setdefault(model, {})
+    for name in USAGE_FIELDS:
+        counts[name] = counts.get(name, 0) + (getattr(usage, name) or 0)
+
+
+def _as_usage(usage: dict[str, ModelUsage]) -> Usage:
+    out: Usage = {}
+    for model, counts in usage.items():
+        _add(out, model, counts)
+    return out
+
+
+def _compare(where: str, derived: Usage, stated: Usage) -> list[str]:
+    """How a stated usage total differs from the sum it should be."""
+    problems = []
+    for model in sorted(set(derived) | set(stated)):
+        for name in USAGE_FIELDS:
+            want = derived.get(model, {}).get(name, 0)
+            got = stated.get(model, {}).get(name, 0)
+            if want != got:
+                problems.append(f"{where}: {model} {name} is {got}, the sum is {want}")
+    return problems
+
+
+def sample_usage(sample: EvalSample) -> Usage:
+    """Usage summed over the sample's model events, which the event chain commits to."""
+    total: Usage = {}
+    for event in sample.events:
+        if isinstance(event, ModelEvent) and event.output.usage:
+            _add(total, event.model, event.output.usage)
+    return total
+
+
+def lint_usage(log: EvalLog) -> list[Finding]:
+    """Usage totals must be the sum of what they total.
+
+    `samples[*].model_usage` and `stats.model_usage` are left out of the commitment as derived,
+    so this is what notices an edit to them: a sample's total must equal the sum over its model
+    events, and the run's total the sum over its samples. Forensic, like every lint rule: a
+    retried attempt that spent tokens before failing may count toward a total without leaving
+    its model events in the log.
+    """
+    findings: list[Finding] = []
+    run: Usage = {}
+    for sample in sorted(log.samples or [], key=sample_key):
+        where = f"sample {sample.id}/{sample.epoch}"
+        stated = _as_usage(sample.model_usage)
+        findings.extend(
+            Finding(rule="usage_mismatch", message=problem, seq=None)
+            for problem in _compare(where, sample_usage(sample), stated)
+        )
+        for model, counts in stated.items():
+            for name, value in counts.items():
+                run.setdefault(model, {})[name] = (
+                    run.get(model, {}).get(name, 0) + value
+                )
+    # A log written without samples (log_samples=False) has nothing to sum.
+    if log.samples:
+        findings.extend(
+            Finding(rule="usage_mismatch", message=problem, seq=None)
+            for problem in _compare("run stats", run, _as_usage(log.stats.model_usage))
+        )
+    return findings
+
+
 def lint_eval_log(log: EvalLog) -> list[Finding]:
-    """Findings for every sample in the log, sample by sample."""
+    """Findings for every sample in the log, sample by sample, then the usage totals."""
     scorers = _declared_scorers(log)
     return [
-        finding
-        for sample in sorted(log.samples or [], key=sample_key)
-        for finding in lint_sample(sample, scorers)
+        *(
+            finding
+            for sample in sorted(log.samples or [], key=sample_key)
+            for finding in lint_sample(sample, scorers)
+        ),
+        *lint_usage(log),
     ]

@@ -82,6 +82,7 @@ def every_commitment(log_path: Path) -> list[Commitment]:
 def test_honest_run_is_ok(run: Run) -> None:
     report = audit(run)
     assert report.verdict == "OK", report.render()
+    assert statuses(report)["lint"] == "ok", report.render()
     tlog = next(layer for layer in report.layers if layer.name == "witness:tlog")
     assert any("cosigned by witness.test" in d for d in tlog.detail)
     assert any("of 63 log events were witnessed in flight" in d for d in tlog.detail)
@@ -272,5 +273,6 @@ def test_messy_honest_run_is_ok(
     assert any(s.limit for s in samples)
     report = audit_eval_log(Path(log.location), [make_witness(f"tlog:{tlog}")])
     assert report.verdict == "OK", report.render()
+    assert statuses(report)["lint"] == "ok", report.render()
     tlog_layer = next(layer for layer in report.layers if layer.name == "witness:tlog")
     assert any("events from retried attempts excused" in d for d in tlog_layer.detail)

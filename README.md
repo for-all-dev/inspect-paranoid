@@ -120,7 +120,8 @@ and diffs every class's verdict against `tests/fixtures/fuzz_baseline.json`.
 The fuzzer is why v1 exists. Under v0, which covered the events only, 177 of 310 classes got
 past every layer. That included every score, the headline metric, the sample's messages and
 output, the tools offered to the model, the raw call and the eval header. Under v1, 231 are
-caught and the 42 that get past are all volatile (timings, uuids, message ids, usage copies) or
+caught. Of the 42 that get past every layer, the 6 usage totals are flagged by the lint, and the
+rest are all volatile (timings, uuids, message ids, usage copies) or
 `invalidated`. The messy honest run (retries, epochs, a limit, two scorers, the store) fuzzes
 the same way, with `error_retries`, `limit` and `store` all caught.
 
@@ -137,8 +138,11 @@ the same way, with `error_retries`, `limit` and `store` all caught.
   `.eval` log.
 - **`eval-retry`** reuses an eval id under a new run id; samples carried over from the first run
   are witnessed under the old run.
-- **Usage totals** (`samples[*].model_usage`, `stats`) are left out as derived. A lint rule
-  checking they equal the sum of the committed per-event usage would close that cheaply.
+- **Usage totals** (`samples[*].model_usage`, `stats.model_usage`) are left out of the
+  commitment as derived. The `usage_mismatch` lint rule checks they equal the sum of the
+  committed per-event usage, so the fuzzer reports them as `lint`, not missed. It is forensic:
+  a retry that spent tokens before failing might count toward a total with no model event left
+  in the log. That hasn't been measured with a real provider.
 - **Lint is forensic**, as in control-tower: it reports findings and never raises the verdict.
 
 ## Layout

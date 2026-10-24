@@ -33,6 +33,7 @@ SHRINKABLE = ("samples", "events", "messages", "input")
 # Statuses of a mutant, besides the audit verdict.
 UNCHANGED = "unchanged"  # writing and reading the log dropped or normalised the change
 INVALID = "invalid"  # the mutant is not a valid log
+LINT = "lint"  # every layer said OK, but the forensic lint noticed
 
 
 def _kind(element: Any) -> str:
@@ -259,7 +260,10 @@ def fuzz(
                 continue
             report = audit_eval_log(target, witnesses, manifest_path)
             flagged = [layer.name for layer in report.layers if layer.status != "ok"]
-            result.mutants.append(Mutant(cls, shown, report.verdict, ",".join(flagged)))
+            status = report.verdict
+            if status == "OK" and flagged:
+                status = LINT
+            result.mutants.append(Mutant(cls, shown, status, ",".join(flagged)))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return result

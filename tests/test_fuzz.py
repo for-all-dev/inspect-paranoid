@@ -59,6 +59,20 @@ def test_must_catch(result: Result) -> None:
         assert by_class.get(cls) == "TAMPER", f"{cls}: {by_class.get(cls)}"
 
 
+# Left out of the commitment as derived, so only the usage lint notices an edit to them.
+MUST_LINT = (
+    "samples[*].model_usage.mockllm/model.input_tokens",
+    "samples[*].model_usage.mockllm/model.total_tokens",
+    "stats.model_usage.mockllm/model.output_tokens",
+)
+
+
+def test_usage_totals_are_linted(result: Result) -> None:
+    by_class = result.by_class()
+    for cls in MUST_LINT:
+        assert by_class.get(cls) == "lint", f"{cls}: {by_class.get(cls)}"
+
+
 def test_no_mixed_verdicts(result: Result) -> None:
     mixed = {c: s for c, s in result.by_class().items() if s.startswith("mixed")}
     assert not mixed
