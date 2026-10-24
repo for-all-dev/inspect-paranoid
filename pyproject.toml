@@ -1,0 +1,34 @@
+[project]
+name = "inspect-paranoid"
+version = "0.1.0"
+description = "inspect eval --paranoid: tamper-evident Inspect logs, witnessed to a transparency log"
+readme = "README.md"
+authors = [
+    { name = "Quinn Dougherty", email = "quinn@for-all.dev" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=50.0.2",
+    "httpx>=0.28.1",
+    "inspect-ai>=0.3.283",
+    "pydantic>=2.14.1",
+    "typer>=0.27.3",
+]
+
+[project.scripts]
+inspect-paranoid = "inspect_paranoid.cli:app"
+
+[project.entry-points.inspect_ai]
+inspect_paranoid = "inspect_paranoid._registry"
+
+[build-system]
+requires = ["uv_build>=0.13.4,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.17.2",
+    "ty>=0.0.91",
+]
