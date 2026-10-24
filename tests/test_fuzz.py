@@ -27,6 +27,24 @@ MUST_CATCH = (
     "samples[*].events[model].input[user].content",
     "samples[*].events[score].score.value",
     "samples[*].events[sample_init].sample.input",
+    "samples[*].events[model].output.model",
+    # Committed since ti-inspect-v1; every one of these was missed by v0.
+    "samples[*].scores.includes.value",
+    "results.scores[*].metrics.accuracy.value",
+    "results.headline.score",
+    "reductions[*].samples[*].value",
+    "samples[*].events[score].scorer",
+    "samples[*].messages[assistant].content",
+    "samples[*].messages[-1]",
+    "samples[*].output.choices[*].message.content",
+    "samples[*].target",
+    "samples[*].events[model].tools[*].name",
+    "samples[*].events[model].call.response.content",
+    "samples[*].events[model].input[tool].tool_call_id",
+    "eval.model",
+    "eval.task",
+    "eval.dataset.sample_ids[*]",
+    "plan.steps[*].solver",
 )
 
 
@@ -59,7 +77,7 @@ def test_baseline(result: Result) -> None:
     assert not changed, json.dumps(changed, indent=1)
 
 
-def test_known_holes(result: Result) -> None:
-    """The open findings, grouped. When one is fixed this fails: move it out of the list."""
-    groups = {severity(cls) for cls in result.missed()}
-    assert {"score", "transcript", "offered tools", "raw call", "header"} <= groups
+def test_only_volatile_is_missed(result: Result) -> None:
+    """Everything an edit gets past is timing, ids, usage copies, or what Inspect's edit API sets."""
+    holes = {cls for cls in result.missed() if severity(cls) != "volatile"}
+    assert holes == {"invalidated"}

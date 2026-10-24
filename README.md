@@ -33,14 +33,28 @@ turn paranoid mode off.
 
 ## What is committed, and when
 
-Each sample event is projected to one canonical JSON line (the `ti-inspect-v0` projection,
-byte-identical to control-tower's, so heads computed by either tool match). The commitments are:
+The projection is `ti-inspect-v1` (`projection.py`), in three parts:
+
+- **Events.** Each sample event becomes one canonical JSON line, and the lines form a ti chain.
+  This extends control-tower's v0 projection with the offered tools, tool choice, generate
+  config, the answering model version, a hash of the raw API call, and the scorer.
+- **Sample fields.** One hash over everything else on the sample: scores, messages, output,
+  input, target, metadata, store, error, limit, retries.
+- **Header.** One hash over the eval spec, plan, results and reductions.
+
+The sample fields and the header are deny-lists, so new Inspect fields are covered automatically.
+Heads no longer match control-tower's v0 heads.
 
 | when | witness session | head | witnesses |
 | --- | --- | --- | --- |
 | every sample event, as it completes | `<run>/<eval>/<id>/<epoch>/<attempt>/<event uuid>` | sha256 of its line | `tlog`, `file` |
-| sample end | `<run>/<eval>/<id>/<epoch>` | ti chain over the sample's events | all |
-| run end, per task | `<run>/<eval>` | RFC 6962 root over the sample heads | all |
+| sample end | `<run>/<eval>/<id>/<epoch>` | sha256(event chain head ‖ sample fields) | all |
+| run end, per task | `<run>/<eval>` | sha256(RFC 6962 root over the samples ‖ header) | all |
+
+Inspect's own score-editing API (`edit_score`) changes committed fields after they were
+witnessed, so the audit reports such an edit as TAMPER. That is the correct reading: the
+score changed after the fact. Tags, metadata and `invalidated`, which the edit API records with
+provenance, are left out.
 
 At run end a manifest goes beside the log as `<log>.eval.paranoid` (not `.json`, which Inspect
 would read as a log). It holds the heads, the root, every receipt and every publish error. It is
@@ -82,6 +96,7 @@ independent witness cosigned or what Rekor holds.
 | attack | verdict | caught by |
 | --- | --- | --- |
 | honest read-and-rewrite of the log | OK | (no false positive) |
+| honest run with retries, epochs, a message limit, two scorers, the store | OK | (no false positive) |
 | edit a tool result | TAMPER | manifest, tlog, file (sample head and the streamed event) |
 | drop a sample | TAMPER | witnesses |
 | edit, then forge the manifest to agree | TAMPER | witnesses only |
@@ -94,28 +109,20 @@ independent witness cosigned or what Rekor holds.
 | strict mode, witness unreachable | sample stopped before its first model call | |
 | Rekor: altered receipt / no receipts | TAMPER / UNVERIFIABLE | offline proof check (live test, `INSPECT_PARANOID_LIVE=1`) |
 
-## Mutation fuzzing, and what it found
+## Mutation fuzzing
 
 `inspect-paranoid fuzz LOG` changes one field of a log at a time (every field class, plus
 dropping the last element of each events/messages/samples list). It writes each mutant, reads it
-back and audits it for real. `tests/test_fuzz.py` runs it on the golden run and diffs the result
-against `tests/fixtures/fuzz_baseline.json`.
+back and audits it for real. It exits 1 if any non-volatile class gets past every layer.
+`tests/test_fuzz.py` runs it on the golden run, requires the fields that matter to be caught,
+and diffs every class's verdict against `tests/fixtures/fuzz_baseline.json`.
 
-On the golden run, 310 classes: 96 caught, 177 missed, 33 invalid, 2 GAP (`run_id`/`eval_id`).
-Every part of the **events** a reader acts on is caught. **Nothing outside the events is
-committed**, and that is most of what people read:
-
-| missed | classes | examples |
-| --- | --- | --- |
-| score | 24 | `results.*` (headline metric), `reductions.*`, `samples[*].scores.*`, `events[score].scorer` |
-| transcript copy | 26 | `samples[*].messages`, `output`, `input`, `target`: the copies the viewer shows |
-| offered tools | 6 | `events[model].tools`: which tools the model was told it had |
-| raw call | 22 | `events[model].call.request/response`: the wire payload |
-| header | 55 | `eval.task`, `eval.model`, `model_args`, `scorers`, `dataset.sample_ids`, `plan` |
-| volatile | 42 | timings, uuids, usage copies: left out on purpose |
-
-So an attacker can change a sample's score, or the headline accuracy, and every layer says OK.
-Fixing it means committing to these fields too, which is a profile change (see below).
+The fuzzer is why v1 exists. Under v0, which covered the events only, 177 of 310 classes got
+past every layer. That included every score, the headline metric, the sample's messages and
+output, the tools offered to the model, the raw call and the eval header. Under v1, 231 are
+caught and the 42 that get past are all volatile (timings, uuids, message ids, usage copies) or
+`invalidated`. The messy honest run (retries, epochs, a limit, two scorers, the store) fuzzes
+the same way, with `error_retries`, `limit` and `store` all caught.
 
 ## Not done yet
 
@@ -130,8 +137,8 @@ Fixing it means committing to these fields too, which is a profile change (see b
   `.eval` log.
 - **`eval-retry`** reuses an eval id under a new run id; samples carried over from the first run
   are witnessed under the old run.
-- **Commit beyond the events** (the fuzz findings above): scores, results, the sample's own
-  message and output copies, offered tools and the eval header.
+- **Usage totals** (`samples[*].model_usage`, `stats`) are left out as derived. A lint rule
+  checking they equal the sum of the committed per-event usage would close that cheaply.
 - **Lint is forensic**, as in control-tower: it reports findings and never raises the verdict.
 
 ## Layout

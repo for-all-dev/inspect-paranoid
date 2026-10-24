@@ -8,8 +8,8 @@ What gets published, under these witness sessions:
 | when                | session                                  | head                             |
 | ------------------- | ---------------------------------------- | -------------------------------- |
 | each sample event   | `<run>/<eval>/<id>/<epoch>/<attempt>/<event uuid>` | the event's canonical leaf |
-| each sample end     | `<run>/<eval>/<id>/<epoch>`              | the chain over the sample events |
-| each task end       | `<run>/<eval>`                           | the RFC 6962 root over the heads |
+| each sample end     | `<run>/<eval>/<id>/<epoch>`              | sha256(event chain head, sample fields) |
+| each task end       | `<run>/<eval>`                           | sha256(RFC 6962 root over samples, header) |
 
 Events go only to witnesses that take them (`streams`: the tile log and the file witness), in
 batches from a background thread, so publishing never blocks the sample. They close the window a
@@ -49,6 +49,7 @@ from inspect_paranoid.projection import (
     Manifest,
     SampleHead,
     event_leaf,
+    header_fields,
     manifest_path_for,
     write_manifest,
 )
@@ -220,11 +221,12 @@ class ParanoidHooks(Hooks):
                 model=log.eval.model,
                 samples=heads,
                 errors=list(errors),
+                header=header_fields(log),
             )
             root = Commitment(
                 session=f"{manifest.run_id}/{eval_id}",
                 seq=len(manifest.samples),
-                head=manifest.root,
+                head=manifest.digest,
                 kind=ROOT,
             )
             receipts = self.receipts.pop(eval_id, [])
@@ -291,7 +293,7 @@ class ParanoidHooks(Hooks):
         commitment = Commitment(
             session=sample_session(data.run_id, data.eval_id, head.id, head.epoch),
             seq=head.seq,
-            head=head.head,
+            head=head.digest,
         )
         receipts = self.receipts.setdefault(data.eval_id, [])
         for witness in self.witnesses:

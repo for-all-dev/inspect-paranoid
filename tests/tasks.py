@@ -3,9 +3,10 @@
 from inspect_ai import Task, task
 from inspect_ai.dataset import Sample
 from inspect_ai.model import ModelOutput, get_model
-from inspect_ai.scorer import includes
-from inspect_ai.solver import generate, use_tools
+from inspect_ai.scorer import includes, match
+from inspect_ai.solver import generate, solver, use_tools
 from inspect_ai.tool import tool
+from inspect_ai.util import store
 
 
 @tool
@@ -43,4 +44,36 @@ def arithmetic(samples: int = 3):
         ],
         solver=[use_tools(add()), generate()],
         scorer=includes(),
+    )
+
+
+_failed_once: set[str] = set()
+
+
+@solver
+def flaky():
+    """Fails each sample's first attempt, so `retry_on_error` leaves error_retries behind."""
+
+    async def solve(state, generate):
+        key = f"{state.sample_id}/{state.epoch}"
+        if key not in _failed_once:
+            _failed_once.add(key)
+            raise RuntimeError("transient failure")
+        store().set("seen", key)
+        return state
+
+    return solve
+
+
+@task
+def messy(samples: int = 2):
+    """Epochs, retries, a message limit on one sample, two scorers, and a store write."""
+    return Task(
+        dataset=[
+            Sample(id=f"m{i}", input="What is 1 + 2? Use the add tool.", target="3")
+            for i in range(samples)
+        ],
+        solver=[flaky(), use_tools(add()), generate()],
+        scorer=[includes(), match()],
+        epochs=2,
     )

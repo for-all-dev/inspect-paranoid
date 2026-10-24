@@ -101,15 +101,19 @@ def lint_sample(sample: EvalSample, scorers: set[str]) -> list[Finding]:
                         seq=seq,
                     )
                 )
-        elif isinstance(event, ScoreEvent):
-            if scorers and event.scorer is not None and event.scorer not in scorers:
-                findings.append(
-                    Finding(
-                        rule="scorer_undeclared",
-                        message=f"{where}: scorer {event.scorer!r} is not declared by the log",
-                        seq=seq,
-                    )
+        elif (
+            isinstance(event, ScoreEvent)
+            and scorers
+            and event.scorer is not None
+            and event.scorer not in scorers
+        ):
+            findings.append(
+                Finding(
+                    rule="scorer_undeclared",
+                    message=f"{where}: scorer {event.scorer!r} is not declared by the log",
+                    seq=seq,
                 )
+            )
     findings.extend(
         Finding(
             rule="span_unbalanced",

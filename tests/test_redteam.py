@@ -245,3 +245,32 @@ def test_rekor_receipts_verify_offline(run: Run) -> None:
     receipt.commitment = {**receipt.commitment, "head": "11" * 32}
     assert witness.find("live/test", [receipt]).tamper
     assert witness.find("live/test", []).unverifiable
+
+
+def test_messy_honest_run_is_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No false positive from retries, epochs, a limit, several scorers or the store."""
+    from tasks import messy
+
+    tlog = tmp_path / "tlog"
+    monkeypatch.setenv("INSPECT_PARANOID", f"tlog:{tlog}")
+    monkeypatch.delenv("INSPECT_PARANOID_TLOG_VKEY", raising=False)
+    monkeypatch.delenv("INSPECT_PARANOID_TLOG_WITNESSES", raising=False)
+    [log] = inspect_eval(
+        messy(samples=2),
+        model=mock_model(4),
+        log_dir=str(tmp_path / "logs"),
+        retry_on_error=1,
+        message_limit=3,
+        display="none",
+    )
+    monkeypatch.setenv("INSPECT_PARANOID", "")
+    assert log.status == "success" and log.location
+    samples = log.samples or []
+    assert len(samples) == 4 and all(s.error_retries for s in samples)
+    assert any(s.limit for s in samples)
+    report = audit_eval_log(Path(log.location), [make_witness(f"tlog:{tlog}")])
+    assert report.verdict == "OK", report.render()
+    tlog_layer = next(layer for layer in report.layers if layer.name == "witness:tlog")
+    assert any("events from retried attempts excused" in d for d in tlog_layer.detail)

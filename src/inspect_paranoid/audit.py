@@ -88,13 +88,13 @@ def expected_commitments(manifest: Manifest) -> dict[str, Commitment]:
     """Every sample and root commitment the run should have published, by session."""
     prefix = f"{manifest.run_id}/{manifest.eval_id}"
     expected = {
-        prefix: Commitment(prefix, len(manifest.samples), manifest.root, kind=ROOT)
+        prefix: Commitment(prefix, len(manifest.samples), manifest.digest, kind=ROOT)
     }
     for sample in manifest.samples:
         session = sample_session(
             manifest.run_id, manifest.eval_id, sample.id, sample.epoch
         )
-        expected[session] = Commitment(session, sample.seq, sample.head)
+        expected[session] = Commitment(session, sample.seq, sample.digest)
     return expected
 
 
@@ -108,8 +108,13 @@ def audit_manifest(stored: Manifest, now: Manifest) -> Layer:
             detail.append(f"sample {sample.id}/{sample.epoch} is no longer in the log")
         elif current.head != sample.head:
             detail.append(
-                f"sample {sample.id}/{sample.epoch} head {sample.head[:12]} is not the "
+                f"sample {sample.id}/{sample.epoch} events head {sample.head[:12]} is not the "
                 f"recomputed {current.head[:12]}"
+            )
+        elif current.fields != sample.fields:
+            detail.append(
+                f"sample {sample.id}/{sample.epoch} fields (scores, messages, output, ...) "
+                f"changed: {sample.fields[:12]} is now {current.fields[:12]}"
             )
     detail.extend(
         f"sample {s.id}/{s.epoch} is in the log but not the manifest"
@@ -117,6 +122,11 @@ def audit_manifest(stored: Manifest, now: Manifest) -> Layer:
     )
     if stored.root != now.root:
         detail.append(f"root {stored.root[:12]} is not the recomputed {now.root[:12]}")
+    if stored.header != now.header:
+        detail.append(
+            f"header (eval spec, plan, results, reductions) {stored.header[:12]} is now "
+            f"{now.header[:12]}"
+        )
     if detail:
         return Layer("manifest", TAMPER, detail)
     notes = [f"{len(stored.samples)} heads and the root match"]
