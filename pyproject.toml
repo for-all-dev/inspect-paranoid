@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.28.1",
     "inspect-ai>=0.3.283",
     "pydantic>=2.14.1",
+    "rfc3161-client>=1.0.9",
     "typer>=0.27.3",
 ]
 

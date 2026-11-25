@@ -190,3 +190,102 @@ def tlog_verify(
     for line in [*lookup.notes, *lookup.unverifiable, *lookup.tamper]:
         typer.echo(line)
     raise typer.Exit(1 if lookup.tamper else 3 if lookup.unverifiable else 0)
+
+
+@tlog_app.command("cosign")
+def tlog_cosign(directory: Path) -> None:
+    """Ask the witnesses (INSPECT_PARANOID_TLOG_WITNESSES) to cosign the current checkpoint now.
+
+    With a cosign interval, the last appends may not be cosigned yet; this catches up.
+    """
+    from inspect_paranoid.tlog import TileLog, WitnessKey
+    from inspect_paranoid.witness.tlog import WITNESSES_ENV, _env_list
+
+    witnesses = [WitnessKey.parse(spec) for spec in _env_list(WITNESSES_ENV)]
+    if not witnesses:
+        typer.echo(f"paranoid: {WITNESSES_ENV} names no witnesses", err=True)
+        raise typer.Exit(2)
+    note = TileLog(directory, witnesses=witnesses).cosign_now()
+    typer.echo(f"{len(note.signatures) - 1} cosignatures")
+
+
+@tlog_app.command("onboard")
+def tlog_onboard(
+    directory: Path,
+    contact: Annotated[str, typer.Option(help="How witness operators reach you.")],
+    qpd: Annotated[
+        int, typer.Option(help="add-checkpoint requests per day, per witness.")
+    ] = 1440,
+    log_list: Annotated[
+        str, typer.Option("--list", help="testing or staging.")
+    ] = "testing",
+    url: Annotated[
+        str | None, typer.Option(help="Where the log is served, if it is.")
+    ] = None,
+) -> None:
+    """Print what witness-network.org needs to list this log, and the config for afterwards.
+
+    Nothing is sent: the maintainers take requests by email, from people.
+    """
+    import math
+
+    from inspect_paranoid.tlog import TileLog
+    from inspect_paranoid.witness import public
+
+    if not 1 <= qpd < 2**31:
+        raise typer.BadParameter("qpd must be in [1, 2^31)")
+    lists = {
+        "testing": [public.TESTING],
+        "staging": [public.STAGING_10QPS, public.STAGING_100QPS],
+    }
+    if log_list not in lists:
+        raise typer.BadParameter("--list is testing or staging")
+    log = TileLog(directory)
+    origin, vkey = log.origin, log.verifier.vkey
+    head = origin.split("/", 1)[0]
+    warnings = []
+    if "." not in head:
+        warnings.append(
+            f"origin {origin!r} is not a schema-less URL; witness-network.org asks for a "
+            "unique, never-changing origin like example.org/log. Make a new log with "
+            "`inspect-paranoid tlog init DIR --origin example.org/log`: an origin cannot change."
+        )
+    interval = math.ceil(86400 / qpd)
+    witnesses = sorted(
+        {
+            w.spec: w for name in lists[log_list] for w in public.configuring(name)
+        }.values(),
+        key=lambda w: w.operator,
+    )
+    out = [
+        "# 1. The log-list entry (https://witness-network.org/log-list-format)",
+        "",
+        f"vkey {vkey}",
+        f"qpd {qpd}",
+        f"contact {contact}",
+        "",
+        f"# 2. Email it to {public.PARTICIPATE}; they take requests from people, not agents.",
+        "",
+        f"Origin line: {origin}",
+        f"Public key: {vkey}",
+        f"add-checkpoint rate: at most one per {interval} seconds per witness, plus one at",
+        "  the end of each eval run",
+        f"Log list: {log_list}",
+        f"Contact: {contact}",
+        "Other: an inspect-paranoid tile log (https://c2sp.org/tlog-tiles) holding "
+        "commitments to AI evaluation logs, so an edited eval log contradicts what the "
+        "witnesses cosigned." + (f" Served at {url}." if url else ""),
+        "",
+        "# 3. Once listed, run with:",
+        "",
+        f"INSPECT_PARANOID_TLOG_VKEY={vkey}",
+        f"INSPECT_PARANOID_TLOG_WITNESSES={','.join(w.spec for w in witnesses)}",
+        f"INSPECT_PARANOID_TLOG_QUORUM={min(2, len(witnesses))}",
+        f"INSPECT_PARANOID_TLOG_COSIGN_INTERVAL={interval}",
+        "",
+        f"# Witnesses that pull the {log_list} list(s), from their about pages:",
+        *(f"#   {w.operator}: {w.about}" for w in witnesses),
+    ]
+    if warnings:
+        out = ["# WARNING: " + w for w in warnings] + [""] + out
+    typer.echo("\n".join(out))

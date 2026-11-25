@@ -7,13 +7,20 @@ including Tessera's own tools, can read it.
     tile/<L>/<N>[.p/<W>]          256 hashes per full tile; level 0 holds leaf hashes
     tile/entries/<N>[.p/<W>]      uint16-length-prefixed entries, 256 per full bundle
 
+    checkpoint.cosigned           the last checkpoint witnesses cosigned, when cosigning is rate-limited
+    anchors.jsonl                 Rekor v2 receipts for anchored checkpoints (`witness/tlog.py`)
+
 Files starting with `.` are private state and are never served: the signing key (`.key`), the
 lock, and the last size each witness cosigned (`.witnesses.json`). `vkey` is the public key.
 
 A log we write ourselves can be rewritten by us, so on its own it is worth what the manifest is
 worth. What makes it a witness is c2sp.org/tlog-witness: independent witnesses cosign each
 checkpoint only after checking it extends the last one they cosigned, so a rewrite or a split
-view stops getting cosignatures. `TileLog(witnesses=...)` asks for those on every append.
+view stops getting cosignatures. `TileLog(witnesses=...)` asks for those on every append, or,
+with `cosign_interval`, at most once per that many seconds: public witnesses take a fixed number
+of add-checkpoint requests per day (witness-network.org's `qpd`). A checkpoint not cosigned is
+still covered later: the next cosigned checkpoint extends it, and `checkpoint.cosigned` keeps the
+last one that was.
 """
 
 import base64
@@ -21,6 +28,7 @@ import fcntl
 import json
 import os
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -131,9 +139,12 @@ class TileLog:
         origin: str | None = None,
         witnesses: Sequence[WitnessKey] = (),
         timeout: float = 20.0,
+        cosign_interval: float = 0.0,
     ) -> None:
         self.root: Path = root
         self.witnesses: tuple[WitnessKey, ...] = tuple(witnesses)
+        self.cosign_interval: float = cosign_interval
+        self._cosigned_at: float = float("-inf")
         self._timeout: float = timeout
         self._mutex: threading.Lock = threading.Lock()
         self._levels: list[list[bytes]] | None = None
@@ -189,8 +200,13 @@ class TileLog:
 
     # --- appending ----------------------------------------------------------------------
 
-    def append(self, entries: Sequence[bytes]) -> tuple[int, Note]:
+    def append(
+        self, entries: Sequence[bytes], cosign: bool | None = None
+    ) -> tuple[int, Note]:
         """Append `entries`, sign a new checkpoint, gather cosignatures; return the first index.
+
+        `cosign=None` asks the witnesses unless one was asked less than `cosign_interval` seconds
+        ago; `True` always asks, `False` never does.
 
         A witness that refuses or cannot be reached does not undo the append: the entries are in
         the log and the checkpoint is signed. Its refusal is raised after every witness was asked.
@@ -210,11 +226,35 @@ class TileLog:
             note = self.signer.note(checkpoint.text)
             self._write("checkpoint", note.render())
             self._levels, self._cached_size = levels, len(leaves)
-            note, errors = self._cosign(note, levels)
-            self._write("checkpoint", note.render())
+            due = time.monotonic() - self._cosigned_at >= self.cosign_interval
+            errors: list[str] = []
+            if self.witnesses and (cosign if cosign is not None else due):
+                note, errors = self._cosign_and_write(note, levels)
         if errors:
             raise WitnessRefused("; ".join(errors))
         return old, note
+
+    def cosign_now(self) -> Note:
+        """Ask the witnesses to cosign the current checkpoint, appending nothing."""
+        with self._mutex, (self.root / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _, current = self.checkpoint()
+            levels = self._load(current.size)
+            note = self.signer.note(current.text)
+            note, errors = self._cosign_and_write(note, levels)
+        if errors:
+            raise WitnessRefused("; ".join(errors))
+        return note
+
+    def _cosign_and_write(
+        self, note: Note, levels: list[list[bytes]]
+    ) -> tuple[Note, list[str]]:
+        self._cosigned_at = time.monotonic()
+        note, errors = self._cosign(note, levels)
+        self._write("checkpoint", note.render())
+        if len(note.signatures) > 1:
+            self._write("checkpoint.cosigned", note.render())
+        return note, errors
 
     def _write_entries(self, old: int, entries: Sequence[bytes]) -> None:
         reader = TileReader(self.root)

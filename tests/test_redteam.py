@@ -8,6 +8,8 @@ independent tlog-witness cosigned (`FakeWitness`) or what Rekor holds.
 import json
 import os
 import shutil
+from collections.abc import Iterator
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,7 @@ from inspect_paranoid.projection import (
     read_manifest,
     write_manifest,
 )
-from inspect_paranoid.tlog import TileLog, WitnessKey
+from inspect_paranoid.tlog import TileLog, TileReader, WitnessKey
 from inspect_paranoid.witness import Commitment, make_witness
 from inspect_paranoid.witness.tlog import TileLogWitness
 
@@ -206,6 +208,141 @@ def test_tampered_entry_bundle(run: Run) -> None:
     assert statuses(report)["witness:tlog"] == TAMPER
 
 
+# --- Rekor anchors on the tile log ------------------------------------------------------
+
+
+@pytest.fixture
+def anchored(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Run]:
+    """The golden run, its tile log anchored in an in-process Rekor as at run end."""
+    from fake_rekor import FakeRekor
+
+    rekor = FakeRekor(tmp_path / "rekor")
+    for key, value in rekor.env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("INSPECT_PARANOID_TLOG_ANCHOR", "rekor")
+    receipt = TileLogWitness(str(run.tlog)).anchor(TileReader(run.tlog).checkpoint())
+    path = manifest_path_for(run.log)
+    manifest = read_manifest(path)
+    manifest.receipts.append(asdict(receipt))
+    write_manifest(manifest, path)
+    yield run
+    rekor.close()
+
+
+def rebuild_with_stolen_key(run: Run, keep: tuple[str, ...] = ()) -> None:
+    """Edit, forge the manifest, rebuild the tlog with its own key; nobody cosigns.
+
+    The rebuild republishes a run-end commitment, so anchoring is off while it runs: re-anchoring
+    is a separate attack (`test_reanchoring_the_rebuilt_log_is_missed_but_dated`).
+    """
+    rewrite(run, edit_tool_result)
+    forge_manifest(run)
+    for path in run.tlog.iterdir():
+        if path.name not in (".key", "vkey", *keep):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    anchor = os.environ.pop("INSPECT_PARANOID_TLOG_ANCHOR", None)
+    try:
+        TileLogWitness(str(run.tlog), cosigners=[]).publish(every_commitment(run.log))
+    finally:
+        if anchor is not None:
+            os.environ["INSPECT_PARANOID_TLOG_ANCHOR"] = anchor
+
+
+def strip_anchor_receipts(run: Run) -> None:
+    path = manifest_path_for(run.log)
+    manifest = read_manifest(path)
+    manifest.receipts = [r for r in manifest.receipts if "anchor" not in r["extra"]]
+    write_manifest(manifest, path)
+
+
+def test_anchored_honest_run_is_ok(anchored: Run) -> None:
+    report = audit(anchored, f"tlog:{anchored.tlog}")
+    assert report.verdict == "OK", report.render()
+    assert any(
+        "anchored in Rekor at size" in d for l in report.layers for d in l.detail
+    )
+
+
+def test_rebuild_with_the_stolen_key_contradicts_the_anchor(
+    anchored: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INSPECT_PARANOID_TLOG_WITNESSES", "")
+    rebuild_with_stolen_key(anchored, keep=("anchors.jsonl",))
+    report = audit(anchored, f"tlog:{anchored.tlog}")
+    assert report.verdict == "TAMPER", report.render()
+    assert any(
+        "rewritten after it was anchored" in d for l in report.layers for d in l.detail
+    )
+
+
+def test_anchor_in_the_manifest_survives_deleting_anchors_jsonl(
+    anchored: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INSPECT_PARANOID_TLOG_WITNESSES", "")
+    rebuild_with_stolen_key(anchored)
+    assert audit(anchored, f"tlog:{anchored.tlog}").verdict == "TAMPER"
+
+
+def test_dropping_every_anchor_is_unverifiable(
+    anchored: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INSPECT_PARANOID_TLOG_WITNESSES", "")
+    rebuild_with_stolen_key(anchored)
+    strip_anchor_receipts(anchored)
+    report = audit(anchored, f"tlog:{anchored.tlog}")
+    assert report.verdict == "UNVERIFIABLE", report.render()
+    assert any("no Rekor anchor covers" in d for l in report.layers for d in l.detail)
+
+
+def test_reanchoring_the_rebuilt_log_is_missed_but_dated(
+    anchored: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rekor takes anything: a rebuilt log anchored afresh passes; only the anchor's time tells."""
+    monkeypatch.setenv("INSPECT_PARANOID_TLOG_WITNESSES", "")
+    rebuild_with_stolen_key(anchored)
+    strip_anchor_receipts(anchored)
+    TileLogWitness(str(anchored.tlog), cosigners=[]).anchor(
+        TileReader(anchored.tlog).checkpoint()
+    )
+    report = audit(anchored, f"tlog:{anchored.tlog}")
+    assert report.verdict == "OK", report.render()
+    assert any(", by 20" in d for l in report.layers for d in l.detail)
+
+
+def test_run_end_anchors_the_tlog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fake_rekor import FakeRekor
+
+    rekor = FakeRekor(tmp_path / "rekor")
+    try:
+        for key, value in rekor.env.items():
+            monkeypatch.setenv(key, value)
+        tlog = tmp_path / "tlog"
+        monkeypatch.setenv("INSPECT_PARANOID", f"tlog:{tlog}")
+        monkeypatch.setenv("INSPECT_PARANOID_TLOG_ANCHOR", "rekor")
+        monkeypatch.delenv("INSPECT_PARANOID_TLOG_VKEY", raising=False)
+        monkeypatch.delenv("INSPECT_PARANOID_TLOG_WITNESSES", raising=False)
+        [log] = inspect_eval(
+            arithmetic(samples=1),
+            model=mock_model(1),
+            log_dir=str(tmp_path / "logs"),
+            display="none",
+        )
+        monkeypatch.setenv("INSPECT_PARANOID", "")
+        assert log.location
+        manifest = read_manifest(manifest_path_for(Path(log.location)))
+        assert not manifest.errors, manifest.errors
+        assert any("anchor" in r["extra"] for r in manifest.receipts)
+        assert (tlog / "anchors.jsonl").exists()
+        report = audit_eval_log(Path(log.location), [make_witness(f"tlog:{tlog}")])
+        assert report.verdict == "OK", report.render()
+    finally:
+        rekor.close()
+
+
 # --- strict mode ------------------------------------------------------------------------
 
 
@@ -241,8 +378,13 @@ def test_rekor_receipts_verify_offline(run: Run) -> None:
     witness.check()
     commitment = Commitment("live/test/s0/1", 3, "00" * 32)
     [receipt] = witness.publish([commitment])
+    assert "timestamp" in receipt.extra, receipt.extra.get("timestamp_error")
     lookup = witness.find("live/test", [receipt])
-    assert len(lookup.found) == 1 and not lookup.tamper
+    assert len(lookup.found) == 1 and not lookup.tamper and not lookup.unverifiable, (
+        lookup
+    )
+    assert "RFC 3161 timestamp" in lookup.found[0].detail
+    assert any("consistent with Rekor's current one" in n for n in lookup.notes), lookup
     receipt.commitment = {**receipt.commitment, "head": "11" * 32}
     assert witness.find("live/test", [receipt]).tamper
     assert witness.find("live/test", []).unverifiable
